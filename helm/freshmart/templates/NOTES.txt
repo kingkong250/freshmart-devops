@@ -1,0 +1,11 @@
+FreshMart Supermarket Management System has been deployed!
+
+Namespace : {{ .Release.Namespace }}
+Version   : {{ .Chart.AppVersion }}
+
+To access FreshMart on Minikube:
+  minikube service freshmart-frontend -n {{ .Release.Namespace }} --url
+
+To check rollout status (zero-downtime rolling updates):
+  kubectl rollout status deployment/freshmart-backend -n {{ .Release.Namespace }}
+  kubectl rollout status deployment/freshmart-frontend -n {{ .Release.Namespace }}

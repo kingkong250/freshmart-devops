@@ -1,0 +1,19 @@
+global:
+  environment: minikube
+
+backend:
+  replicaCount: 2
+  image:
+    pullPolicy: IfNotPresent
+
+frontend:
+  replicaCount: 2
+  image:
+    pullPolicy: IfNotPresent
+  service:
+    type: NodePort
+    nodePort: 30080
+
+ingress:
+  enabled: true
+  host: freshmart.local

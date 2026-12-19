@@ -1,0 +1,80 @@
+name: freshmart-kigali
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-freshmart}
+      POSTGRES_USER: ${POSTGRES_USER:-freshmart_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-freshmart_dev_pass}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - freshmart_pgdata:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-freshmart_user} -d ${POSTGRES_DB:-freshmart}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - freshmart-net
+
+  freshmart-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: freshmart-backend:${APP_VERSION:-1.0.0}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-freshmart}
+      DB_USER: ${POSTGRES_USER:-freshmart_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-freshmart_dev_pass}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8085}
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - freshmart-net
+
+  freshmart-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: /api
+    image: freshmart-frontend:${APP_VERSION:-1.0.0}
+    restart: unless-stopped
+    depends_on:
+      freshmart-backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8085}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - freshmart-net
+
+volumes:
+  freshmart_pgdata:
+
+networks:
+  freshmart-net:
+    driver: bridge

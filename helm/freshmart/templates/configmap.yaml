@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: freshmart-config
+  labels:
+    {{- include "freshmart.labels" . | nindent 4 }}
+data:
+  NODE_ENV: "production"
+  PORT: {{ .Values.backend.service.port | quote }}
+  APP_VERSION: {{ .Chart.AppVersion | quote }}
+  DB_HOST: "postgres"
+  DB_PORT: {{ .Values.postgres.port | quote }}
+  DB_NAME: {{ .Values.postgres.database | quote }}
+  CORS_ORIGIN: {{ .Values.backend.corsOrigin | quote }}

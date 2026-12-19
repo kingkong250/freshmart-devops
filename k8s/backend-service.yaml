@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: freshmart-backend
+  namespace: freshmart
+spec:
+  selector:
+    app: freshmart-backend
+  ports:
+    - port: 3000
+      targetPort: 3000
+      name: http

@@ -1,0 +1,112 @@
+name: FreshMart Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  release:
+    name: Build, Scan, Publish & Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.version }}"
+          else
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          CLEAN_VERSION="${RAW_TAG#v}"
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run backend tests & SAST gate
+        working-directory: backend
+        run: |
+          npm install
+          npm run test:ci
+          npx eslint -c eslint.config.mjs src
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-backend:${{ steps.meta.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-backend:latest
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          build-args: VITE_API_URL=/api
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-frontend:${{ steps.meta.outputs.version }}
+            ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-frontend:latest
+
+      - name: Setup Helm & package chart
+        uses: azure/setup-helm@v4
+
+      - name: Lint and package Helm chart
+        run: |
+          helm lint ./helm/freshmart
+          mkdir -p dist
+          helm package ./helm/freshmart \
+            --version "${{ steps.meta.outputs.version }}" \
+            --app-version "${{ steps.meta.outputs.version }}" \
+            --destination dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "FreshMart ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            Automated release for **FreshMart Supermarket Management System** (`${{ steps.meta.outputs.tag }}`).
+
+            ### Docker Images
+            - `${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-backend:${{ steps.meta.outputs.version }}`
+            - `${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/freshmart-frontend:${{ steps.meta.outputs.version }}`
+
+            ### Helm Chart
+            Attached as `freshmart-${{ steps.meta.outputs.version }}.tgz`.
+          files: dist/freshmart-*.tgz

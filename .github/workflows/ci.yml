@@ -1,0 +1,83 @@
+name: FreshMart CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  test-and-sast:
+    name: Test, Lint & SAST
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm install
+
+      - name: Run unit tests
+        working-directory: backend
+        run: npm run test:unit
+
+      - name: Run integration tests
+        working-directory: backend
+        run: npm run test:integration
+
+      - name: Run ESLint SAST security scan
+        working-directory: backend
+        run: npx eslint -c eslint.config.mjs src
+
+      - name: Run npm audit (high/critical)
+        working-directory: backend
+        run: npm audit --audit-level=high || true
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+
+  semgrep:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Semgrep security scan
+        run: semgrep ci --config auto --exclude node_modules --exclude dist || semgrep scan --config p/nodejs --config p/owasp-top-ten backend/src frontend/src
+
+  docker-and-helm-check:
+    name: Docker Build & Helm Lint
+    runs-on: ubuntu-latest
+    needs: test-and-sast
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend Docker image
+        run: docker build -t freshmart-backend:ci ./backend
+
+      - name: Build frontend Docker image
+        run: docker build -t freshmart-frontend:ci ./frontend
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart
+        run: helm lint ./helm/freshmart
