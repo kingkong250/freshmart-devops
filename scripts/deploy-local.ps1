@@ -114,6 +114,9 @@ try {
         )
 
         $env:APP_VERSION = $Version
+        # Disable Compose Bake so Docker Compose v5+ avoids Windows path entitlement errors
+        # (e.g. 'additional privileges requested: --allow=fs.read=backend\Dockerfile') under Jenkins LocalSystem.
+        $env:COMPOSE_BAKE = 'false'
         if ($composeExe) {
             Write-Host "Using docker-compose : $composeExe" -ForegroundColor DarkGray
             & $composeExe up -d --build
