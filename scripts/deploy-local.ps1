@@ -114,14 +114,23 @@ try {
         )
 
         $env:APP_VERSION = $Version
-        # Disable Compose Bake so Docker Compose v5+ avoids Windows path entitlement errors
-        # (e.g. 'additional privileges requested: --allow=fs.read=backend\Dockerfile') under Jenkins LocalSystem.
-        $env:COMPOSE_BAKE = 'false'
+        # Build images directly with `docker build` and start with `--no-build` so
+        # Docker Compose v5+ does not hit bake entitlement errors under Windows LocalSystem.
+        Write-Host "Building FreshMart Docker images (v$Version)..." -ForegroundColor Yellow
+        docker build -t "freshmart-backend:$Version" ./backend
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker build freshmart-backend:$Version failed with exit code $LASTEXITCODE."
+        }
+        docker build -t "freshmart-frontend:$Version" ./frontend
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker build freshmart-frontend:$Version failed with exit code $LASTEXITCODE."
+        }
+
         if ($composeExe) {
             Write-Host "Using docker-compose : $composeExe" -ForegroundColor DarkGray
-            & $composeExe up -d --build
+            & $composeExe up -d --no-build
         } else {
-            docker compose up -d --build
+            docker compose up -d --no-build
         }
         if ($LASTEXITCODE -ne 0) {
             throw "docker compose up failed with exit code $LASTEXITCODE."
