@@ -62,7 +62,35 @@ function Initialize-MinikubeEnv {
     }
 }
 
-$ErrorActionPreference = 'Stop'
+function Import-ImageToMinikube {
+    param(
+        [Parameter(Mandatory = $true)][string]$ImageName
+    )
+    $safeName = ($ImageName -replace '[^a-zA-Z0-9._-]', '_')
+    $hostTar = Join-Path $env:TEMP "$safeName.tar"
+    $containerTar = "/var/tmp/$safeName.tar"
+
+    Write-Host "Loading image $ImageName into Minikube containerd..." -ForegroundColor Yellow
+    try {
+        docker save -o $hostTar $ImageName
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker save failed for $ImageName (exit code $LASTEXITCODE)."
+        }
+        docker cp $hostTar "minikube:$containerTar"
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker cp to minikube failed for $ImageName (exit code $LASTEXITCODE)."
+        }
+        docker exec minikube ctr -n k8s.io images import $containerTar
+        if ($LASTEXITCODE -ne 0) {
+            throw "ctr images import failed for $ImageName (exit code $LASTEXITCODE)."
+        }
+    } finally {
+        docker exec minikube rm -f $containerTar *> $null
+        Remove-Item $hostTar -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 
@@ -103,10 +131,6 @@ try {
 
         Initialize-MinikubeEnv
 
-        $minikubeExe = Find-UserToolPath -ToolName 'minikube' -FallbackPatterns @(
-            'C:\Program Files\Kubernetes\Minikube\minikube.exe',
-            'C:\Users\*\AppData\Local\Microsoft\WinGet\Packages\Kubernetes.minikube_*\**\minikube.exe'
-        )
         $helmExe = Find-UserToolPath -ToolName 'helm' -FallbackPatterns @(
             'C:\Users\*\AppData\Local\Microsoft\WinGet\Packages\Helm.Helm_*\windows-amd64\helm.exe',
             'C:\Users\*\AppData\Local\Microsoft\WinGet\Links\helm.exe',
@@ -118,27 +142,21 @@ try {
             'C:\Program Files\Docker\Docker\resources\bin\kubectl.exe'
         )
 
-        if (-not $minikubeExe) { throw 'minikube.exe not found. Install Minikube or add it to system PATH.' }
-        if (-not $helmExe)     { throw 'helm.exe not found. Install Helm machine-wide or add it to system PATH.' }
-        if (-not $kubectlExe)  { throw 'kubectl.exe not found. Ensure kubectl is installed and on system PATH.' }
+        if (-not $helmExe)    { throw 'helm.exe not found. Install Helm machine-wide or add it to system PATH.' }
+        if (-not $kubectlExe) { throw 'kubectl.exe not found. Ensure kubectl is installed and on system PATH.' }
 
-        Write-Host "Using minikube : $minikubeExe" -ForegroundColor DarkGray
-        Write-Host "Using helm     : $helmExe" -ForegroundColor DarkGray
-        Write-Host "Using kubectl  : $kubectlExe" -ForegroundColor DarkGray
+        Write-Host "Using helm    : $helmExe" -ForegroundColor DarkGray
+        Write-Host "Using kubectl : $kubectlExe" -ForegroundColor DarkGray
 
-        $mkHost = & $minikubeExe status --format='{{.Host}}' 2>$null
-        if ($LASTEXITCODE -ne 0 -or $mkHost -ne 'Running') {
-            throw "Minikube cluster is not running (Host status: $mkHost). Start it with 'minikube start' and re-run the pipeline."
+        # Verify Minikube container is running via Docker (avoids SSH id_rsa access
+        # issues when Jenkins runs as the Windows LocalSystem service account).
+        $mkRunning = (docker inspect -f '{{.State.Running}}' minikube 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $mkRunning -ne 'true') {
+            throw "Minikube container is not running (State.Running='$mkRunning'). Start it with 'minikube start' and re-run the pipeline."
         }
 
-        & $minikubeExe image load "freshmart-backend:$Version"
-        if ($LASTEXITCODE -ne 0) {
-            throw "minikube image load freshmart-backend:$Version failed with exit code $LASTEXITCODE."
-        }
-        & $minikubeExe image load "freshmart-frontend:$Version"
-        if ($LASTEXITCODE -ne 0) {
-            throw "minikube image load freshmart-frontend:$Version failed with exit code $LASTEXITCODE."
-        }
+        Import-ImageToMinikube -ImageName "freshmart-backend:$Version"
+        Import-ImageToMinikube -ImageName "freshmart-frontend:$Version"
 
         & $helmExe upgrade --install freshmart ./helm/freshmart `
             --namespace freshmart `
