@@ -97,8 +97,29 @@ Push-Location $root
 try {
     if ($Target -eq 'compose') {
         Write-Host "Deploying FreshMart v$Version with Docker Compose..." -ForegroundColor Cyan
+
+        # Ensure Docker CLI plugins (compose, buildx) are discoverable under Jenkins LocalSystem
+        if (-not $env:DOCKER_CONFIG -or -not (Test-Path (Join-Path $env:DOCKER_CONFIG 'cli-plugins\docker-compose.exe'))) {
+            $dockerCfg = Get-ChildItem -Path 'C:\Users\*\.docker\cli-plugins\docker-compose.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dockerCfg) {
+                $env:DOCKER_CONFIG = Split-Path -Parent (Split-Path -Parent $dockerCfg.FullName)
+                Write-Host "Using DOCKER_CONFIG=$($env:DOCKER_CONFIG)" -ForegroundColor DarkGray
+            }
+        }
+
+        $composeExe = Find-UserToolPath -ToolName 'docker-compose' -FallbackPatterns @(
+            'C:\Users\*\AppData\Local\Programs\DockerDesktop\resources\bin\docker-compose.exe',
+            'C:\Program Files\Docker\Docker\resources\bin\docker-compose.exe',
+            'C:\Users\*\.docker\cli-plugins\docker-compose.exe'
+        )
+
         $env:APP_VERSION = $Version
-        docker compose up -d --build
+        if ($composeExe) {
+            Write-Host "Using docker-compose : $composeExe" -ForegroundColor DarkGray
+            & $composeExe up -d --build
+        } else {
+            docker compose up -d --build
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "docker compose up failed with exit code $LASTEXITCODE."
         }
