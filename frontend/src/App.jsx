@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { api } from './api';
+import { api, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api';
+import LoginView from './components/LoginView.jsx';
 
 const TABS = [
   { id: 'pos', label: 'Point of Sale (POS)' },
@@ -13,6 +14,8 @@ const formatRwf = (amount) =>
   `${Number(amount || 0).toLocaleString('en-RW', { maximumFractionDigits: 0 })} RWF`;
 
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState('pos');
   const [branches, setBranches] = useState([]);
   const [selectedBranchId, setSelectedBranchId] = useState(1);
@@ -83,9 +86,83 @@ export default function App() {
     }
   }, []);
 
+  const clearSessionState = useCallback(() => {
+    setAuthToken(null);
+    setUser(null);
+    setCart([]);
+    setSelectedCustomerId('');
+    setPointsToRedeem(0);
+    setBranches([]);
+    setProducts([]);
+    setSuppliers([]);
+    setOrders([]);
+    setCustomers([]);
+    setReport(null);
+    setSales([]);
+    setMessage(null);
+  }, []);
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearSessionState();
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [clearSessionState]);
+
+  useEffect(() => {
+    let active = true;
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    api
+      .getMe()
+      .then((res) => {
+        if (!active) return;
+        setUser(res.user);
+        if (res.user?.branch_id) {
+          setSelectedBranchId(res.user.branch_id);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        clearSessionState();
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [clearSessionState]);
+
+  useEffect(() => {
+    if (!user) return;
     loadData(selectedBranchId);
-  }, [selectedBranchId, loadData]);
+  }, [user, selectedBranchId, loadData]);
+
+  const handleLogin = (loggedInUser) => {
+    setUser(loggedInUser);
+    if (loggedInUser?.branch_id) {
+      setSelectedBranchId(loggedInUser.branch_id);
+    }
+    setActiveTab('pos');
+  };
+
+  const handleLogout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // always clear local session even if server call fails
+    } finally {
+      clearSessionState();
+    }
+  };
 
   const addToCart = (product) => {
     setCart((prev) => {
@@ -209,6 +286,21 @@ export default function App() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="login-page">
+        <div className="login-card" style={{ textAlign: 'center' }}>
+          <div className="brand-badge login-badge" style={{ margin: '0 auto 12px' }}>FM</div>
+          <p className="meta">Checking session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginView onLogin={handleLogin} />;
+  }
+
   const activeBranch = branches.find((b) => b.id === selectedBranchId);
 
   return (
@@ -223,22 +315,33 @@ export default function App() {
             </p>
           </div>
         </div>
-        <div className="branch-picker">
-          <label htmlFor="branch-select">Active Branch:</label>
-          <select
-            id="branch-select"
-            value={selectedBranchId}
-            onChange={(e) => {
-              setSelectedBranchId(Number(e.target.value));
-              setCart([]);
-            }}
-          >
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.code})
-              </option>
-            ))}
-          </select>
+        <div className="topbar-actions">
+          <div className="branch-picker">
+            <label htmlFor="branch-select">Active Branch:</label>
+            <select
+              id="branch-select"
+              value={selectedBranchId}
+              onChange={(e) => {
+                setSelectedBranchId(Number(e.target.value));
+                setCart([]);
+              }}
+            >
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="user-menu">
+            <div className="user-info">
+              <strong>{user.full_name}</strong>
+              <span className="role-pill">{user.role}</span>
+            </div>
+            <button type="button" className="btn-logout" onClick={handleLogout}>
+              Logout
+            </button>
+          </div>
         </div>
       </header>
 

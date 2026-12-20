@@ -1,15 +1,54 @@
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const TOKEN_KEY = 'freshmart_auth_token';
+
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler;
+}
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors in private contexts
+  }
+}
 
 async function request(path, options = {}) {
+  const token = getAuthToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
     ...options,
+    headers,
   });
 
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && path !== '/auth/login' && path !== '/auth/logout') {
+    setAuthToken(null);
+    if (unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+  }
   if (!response.ok) {
     throw new Error(data.error || `Request failed with status ${response.status}`);
   }
@@ -17,6 +56,10 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  login: (credentials) =>
+    request('/auth/login', { method: 'POST', body: JSON.stringify(credentials) }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
+  getMe: () => request('/auth/me'),
   getBranches: () => request('/branches'),
   getProducts: (branchId) =>
     request(branchId ? `/products?branchId=${branchId}` : '/products'),

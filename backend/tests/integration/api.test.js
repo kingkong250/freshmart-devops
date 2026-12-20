@@ -1,5 +1,6 @@
 const request = require('supertest');
 const createApp = require('../../src/app');
+const { hashPassword } = require('../../src/utils/auth');
 
 function createMockDb() {
   const branches = [
@@ -7,6 +8,20 @@ function createMockDb() {
     { id: 2, code: 'BR-KGL-02', name: 'Kimironko Branch', address: 'KG 11 Ave', phone: '+250 788 100 002' },
     { id: 3, code: 'BR-KGL-03', name: 'Kicukiro Branch', address: 'KK 15 Rd', phone: '+250 788 100 003' },
   ];
+
+  const users = [
+    {
+      id: 1,
+      username: 'admin',
+      full_name: 'Jean Claude (Admin)',
+      role: 'ADMIN',
+      branch_id: 1,
+      branch_code: 'BR-KGL-01',
+      branch_name: 'Nyarugenge Main',
+      password_hash: hashPassword('admin123'),
+    },
+  ];
+  const sessions = new Map();
 
   const products = [
     { id: 1, sku: 'FM-DRY-001', name: 'Inyange Fresh Milk 1L', category: 'Dairy', unit_price: 1200, reorder_level: 30, quantity: 50, supplier_id: 1, supplier_name: 'Inyange Industries' },
@@ -25,6 +40,28 @@ function createMockDb() {
     const normalized = sql.replace(/\s+/g, ' ').trim();
 
     if (normalized.startsWith('BEGIN') || normalized.startsWith('COMMIT') || normalized.startsWith('ROLLBACK')) {
+      return { rows: [] };
+    }
+    if (normalized.includes('FROM users u') && normalized.includes('LOWER(u.username)')) {
+      const user = users.find((u) => u.username.toLowerCase() === String(params[0]).toLowerCase());
+      return { rows: user ? [user] : [] };
+    }
+    if (normalized.startsWith('INSERT INTO user_sessions')) {
+      sessions.set(params[1], { user_id: params[0], expires_at: params[2] });
+      return { rows: [] };
+    }
+    if (normalized.includes('FROM user_sessions s')) {
+      const session = sessions.get(params[0]);
+      if (!session || new Date(session.expires_at).getTime() <= Date.now()) {
+        return { rows: [] };
+      }
+      const user = users.find((u) => u.id === session.user_id);
+      if (!user) return { rows: [] };
+      const { password_hash: _ph, ...safeUser } = user;
+      return { rows: [safeUser] };
+    }
+    if (normalized.startsWith('DELETE FROM user_sessions')) {
+      sessions.delete(params[0]);
       return { rows: [] };
     }
     if (normalized.includes('FROM branches ORDER BY')) {
@@ -110,10 +147,50 @@ function createMockDb() {
 describe('FreshMart REST API (Integration Tests)', () => {
   let db;
   let app;
+  let authToken;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = createMockDb();
     app = createApp(db);
+    const loginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'admin', password: 'admin123' });
+    authToken = loginRes.body.token;
+  });
+
+  test('GET /api/branches rejects unauthenticated requests with 401', async () => {
+    const res = await request(app).get('/api/branches');
+    expect(res.status).toBe(401);
+  });
+
+  test('POST /api/auth/login rejects wrong password with 401', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .send({ username: 'admin', password: 'wrongpassword' });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/Invalid username or password/i);
+  });
+
+  test('GET /api/auth/me returns authenticated user without password hash', async () => {
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${authToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.user.username).toBe('admin');
+    expect(res.body.user.password_hash).toBeUndefined();
+  });
+
+  test('POST /api/auth/logout revokes active session immediately', async () => {
+    const logoutRes = await request(app)
+      .post('/api/auth/logout')
+      .set('Authorization', `Bearer ${authToken}`);
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.body.status).toBe('logged_out');
+
+    const meAfter = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${authToken}`);
+    expect(meAfter.status).toBe(401);
   });
 
   test('GET /health returns service liveness status', async () => {
@@ -137,27 +214,34 @@ describe('FreshMart REST API (Integration Tests)', () => {
   });
 
   test('GET /api/branches lists all three Kigali branches', async () => {
-    const res = await request(app).get('/api/branches');
+    const res = await request(app)
+      .get('/api/branches')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(200);
     expect(res.body).toHaveLength(3);
     expect(res.body[0].code).toBe('BR-KGL-01');
   });
 
   test('GET /api/products?branchId=1 returns products with low_stock flags', async () => {
-    const res = await request(app).get('/api/products?branchId=1');
+    const res = await request(app)
+      .get('/api/products?branchId=1')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(200);
     expect(res.body[0].low_stock).toBe(false);
     expect(res.body[1].low_stock).toBe(true);
   });
 
   test('GET /api/products?branchId=abc rejects invalid branchId', async () => {
-    const res = await request(app).get('/api/products?branchId=abc');
+    const res = await request(app)
+      .get('/api/products?branchId=abc')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(400);
   });
 
   test('POST /api/sales completes POS checkout transaction and awards loyalty points', async () => {
     const res = await request(app)
       .post('/api/sales')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         branch_id: 1,
         customer_id: 1,
@@ -178,6 +262,7 @@ describe('FreshMart REST API (Integration Tests)', () => {
   test('POST /api/sales rejects invalid payment method', async () => {
     const res = await request(app)
       .post('/api/sales')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         branch_id: 1,
         payment_method: 'CRYPTO',
@@ -189,6 +274,7 @@ describe('FreshMart REST API (Integration Tests)', () => {
   test('POST /api/sales returns 409 when stock is insufficient', async () => {
     const res = await request(app)
       .post('/api/sales')
+      .set('Authorization', `Bearer ${authToken}`)
       .send({
         branch_id: 1,
         payment_method: 'CASH',
@@ -199,7 +285,9 @@ describe('FreshMart REST API (Integration Tests)', () => {
   });
 
   test('GET /api/reports/daily-sales returns Kigali branch breakdown', async () => {
-    const res = await request(app).get('/api/reports/daily-sales?date=2026-12-19');
+    const res = await request(app)
+      .get('/api/reports/daily-sales?date=2026-12-19')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(200);
     expect(res.body.date).toBe('2026-12-19');
     expect(res.body.summary.total_revenue).toBe(32450);
@@ -207,7 +295,9 @@ describe('FreshMart REST API (Integration Tests)', () => {
   });
 
   test('GET /api/reports/daily-sales rejects malformed date', async () => {
-    const res = await request(app).get('/api/reports/daily-sales?date=19-12-2026');
+    const res = await request(app)
+      .get('/api/reports/daily-sales?date=19-12-2026')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(400);
   });
 

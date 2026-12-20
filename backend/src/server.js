@@ -1,12 +1,30 @@
 require('dotenv').config();
 const createApp = require('./app');
 const db = require('./config/db');
+const { ensureAuthSchema } = require('./config/initAuth');
 
 const PORT = Number(process.env.PORT || 3000);
 const app = createApp(db);
 
+async function initWithRetry(maxAttempts = 10, delayMs = 2000) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await ensureAuthSchema(db);
+      console.log('Auth schema and default staff accounts verified.');
+      return;
+    } catch (err) {
+      console.error(`Auth schema init attempt ${attempt}/${maxAttempts} failed: ${err.message}`);
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  console.error('Could not initialize auth schema after maximum retries.');
+}
+
 const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`FreshMart API listening on port ${PORT}`);
+  initWithRetry();
 });
 
 // Graceful shutdown for zero-downtime Kubernetes rolling updates

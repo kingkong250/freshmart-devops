@@ -3,6 +3,8 @@ const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const defaultDb = require('./config/db');
+const createRequireAuth = require('./middleware/auth');
+const createAuthRouter = require('./routes/auth');
 const createBranchesRouter = require('./routes/branches');
 const createProductsRouter = require('./routes/products');
 const createSuppliersRouter = require('./routes/suppliers');
@@ -60,6 +62,9 @@ function createApp(db = defaultDb) {
       branches: 3,
       currency: 'RWF',
       endpoints: [
+        '/api/auth/login',
+        '/api/auth/logout',
+        '/api/auth/me',
         '/api/branches',
         '/api/products',
         '/api/products/low-stock',
@@ -72,12 +77,15 @@ function createApp(db = defaultDb) {
     });
   });
 
-  app.use('/api/branches', createBranchesRouter(db));
-  app.use('/api/products', createProductsRouter(db));
-  app.use('/api/suppliers', createSuppliersRouter(db));
-  app.use('/api/customers', createCustomersRouter(db));
-  app.use('/api/sales', createSalesRouter(db));
-  app.use('/api/reports', createReportsRouter(db));
+  const requireAuth = createRequireAuth(db);
+
+  app.use('/api/auth', createAuthRouter(db));
+  app.use('/api/branches', requireAuth, createBranchesRouter(db));
+  app.use('/api/products', requireAuth, createProductsRouter(db));
+  app.use('/api/suppliers', requireAuth, createSuppliersRouter(db));
+  app.use('/api/customers', requireAuth, createCustomersRouter(db));
+  app.use('/api/sales', requireAuth, createSalesRouter(db));
+  app.use('/api/reports', requireAuth, createReportsRouter(db));
 
   // 404 handler
   app.use((_req, res) => {
